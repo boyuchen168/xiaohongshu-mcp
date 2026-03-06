@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/subtle"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
@@ -31,4 +33,42 @@ func errorHandlingMiddleware() gin.HandlerFunc {
 		respondError(c, http.StatusInternalServerError, "INTERNAL_ERROR",
 			"服务器内部错误", recovered)
 	})
+}
+
+// bearerAuthMiddleware Bearer 鉴权中间件
+func bearerAuthMiddleware(token string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		// 未配置 token 时跳过鉴权，保持向后兼容
+		if len(token) == 0 {
+			c.Next()
+			return
+		}
+
+		// 防御性放行 OPTIONS，避免预检请求被拦截
+		if c.Request.Method == http.MethodOptions {
+			c.Next()
+			return
+		}
+
+		authHeader := c.GetHeader("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(authHeader, prefix) {
+			logrus.Warnf("[AUTH] 鉴权失败: 缺少 Bearer token, ip=%s path=%s",
+				c.ClientIP(), c.Request.URL.Path)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未授权访问"})
+			return
+		}
+
+		providedToken := strings.TrimSpace(authHeader[len(prefix):])
+		// 使用常量时间比较防止时序攻击
+		if len(providedToken) != len(token) ||
+			subtle.ConstantTimeCompare([]byte(providedToken), []byte(token)) != 1 {
+			logrus.Warnf("[AUTH] 鉴权失败: token 不匹配, ip=%s path=%s",
+				c.ClientIP(), c.Request.URL.Path)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未授权访问"})
+			return
+		}
+
+		c.Next()
+	}
 }
